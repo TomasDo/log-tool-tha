@@ -441,6 +441,29 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(payload["counts"]["anomaly"], 1)
         self.assertEqual(payload["lines"][-1]["event_id"], "ndi_fault")
 
+    def test_hip_review_uses_hidden_rows_and_preserves_original_line_numbers(self):
+        p = Path(self.tmp.name) / "hip-review.txt"
+        p.write_text("\n".join(line(m) for m in [
+            START, load(), "start operation", "switch register hip step",
+            "probe2hipmarker dense point:x:1,y:2,z:3",
+            "probe2ndi dense point:x:11,y:22,z:33",
+            "hipmarker2ndi NDIDATA:10,20,30,1,0,0,0",
+            "hip register calculate error 1.3", "clear dense",
+            "probe2hipmarker dense point:x:1,y:2,z:7",
+            "hip register calculate error 0.6",
+        ]))
+        req = Request(self.url + "/api/logs/import-path",
+                      data=json.dumps({"path": str(p)}).encode(),
+                      headers={"Content-Type": "application/json"})
+        rec = json.load(urlopen(req))["imported"][0]
+        payload = json.load(urlopen(self.url + f"/api/logs/{rec['id']}/timeline"))
+        g, = payload["hip_consistency"]
+        self.assertEqual(g["uuid"], A)
+        self.assertEqual(g["first"]["pairs"][0]["max_mm"], 4)
+        self.assertEqual(g["first"]["sets"][0]["dense"][0]["marker_line"], 7)
+        self.assertEqual(payload["lines"][6]["timeline"], "hide")
+        self.assertEqual(payload["counts"]["anomaly"], 1)
+
     def test_anomaly_review_public_payload_and_counts(self):
         p = Path(self.tmp.name) / "anomaly-review.txt"
         p.write_text(

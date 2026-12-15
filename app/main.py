@@ -18,6 +18,7 @@ ROOT = APP_DIR.parent
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
+from consistency import build_consistency  # noqa: E402
 from nle import build_nle  # noqa: E402
 from parser import (  # noqa: E402
     MAX_EVENTS_PAYLOAD,
@@ -320,6 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             "ticks": nle["ticks"],
             "tracks": nle["tracks"],
             "summaries": nle.get("summaries") or [],
+            "hip_consistency": build_consistency(events),
         }
         self._json(200, payload)
 

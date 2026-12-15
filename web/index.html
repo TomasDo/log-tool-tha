@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Oberon 日志时间轴</title>
   <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/consistency.css" />
 </head>
 <body>
   <div id="app">
@@ -43,6 +44,7 @@
           <div id="counts"></div>
         </header>
         <div id="tl-toolbar">
+          <button id="hip-check" type="button" aria-haspopup="dialog" aria-controls="hip-review" disabled>采集点检查</button>
           <label><input type="checkbox" id="tog-noise" /> 显示噪声</label>
           <label><input type="checkbox" id="tog-all" /> 显示全部</label>
           <button id="prev-anomaly" type="button">上一异常</button>
@@ -84,6 +86,20 @@
       </section>
     </main>
   </div>
+  <dialog id="hip-review" aria-labelledby="hip-title">
+    <header class="hc-toolbar">
+      <h2 id="hip-title">髋骨注册采集点一致性</h2>
+      <select id="hc-plan" aria-label="手术方案与采集区间"></select>
+      <select id="hc-mode" aria-label="比较范围">
+        <option value="first">每轮首次计算</option>
+        <option value="last">每轮末次计算（含补采）</option>
+      </select>
+      <button id="hc-print" type="button">打印 / 存为 PDF</button>
+      <button id="hc-close" type="button" aria-label="关闭检查">关闭</button>
+    </header>
+    <article id="hc-report"></article>
+  </dialog>
+  <script src="/consistency.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -243,6 +243,7 @@ RAS/APP 实测分别对照同一方案、同一会话内最近的同坐标系显
 | terminated sirius | contains | Sirius 已结束 | robot | show | none | sirius_stop | device |  | 样本与源码；当前源码新增变体按源码测试 |
 | clear sparse | contains | 清空粗配准点 | key | show | key | clear_sparse | l3 |  | 样本／当前源码；保留操作历史，不当作新的配准结果 |
 | clear coarse register points on unlock | contains | 解锁清空粗配准点 | key | show | key | clear_sparse | l3 |  | 样本／当前源码；保留操作历史，不当作新的配准结果 |
+| clear collected register points on unlock | contains | 解锁清空已采配准点 | key | show | key | clear_sparse | l3 |  | 旧版解锁记录，采集点检查从此重新记录 |
 | clear dense | contains | 清空精配准点／回退粗配准 | key | show | key | clear_dense | l3 |  | 样本／当前源码；保留操作历史，不当作新的配准结果 |
 | undo sparse | contains | 撤销粗配准采集 | key | show | key | undo_sparse | l3 |  | 样本／当前源码；保留操作历史，不当作新的配准结果 |
 | undo dense | contains | 撤销精配准采集 | key | show | key | undo_dense | l3 |  | 样本／当前源码；保留操作历史，不当作新的配准结果 |

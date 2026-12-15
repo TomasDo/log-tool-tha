@@ -1,4 +1,5 @@
 const $ = (id) => document.getElementById(id);
+const hipReview = createHipReview((line) => setPlayhead(line));
 
 const LINE_H = 18;
 const RULER_H = 28;
@@ -205,6 +206,7 @@ function renderList() {
       if (state.selected === log.id) {
         state.selected = null;
         state.data = null;
+        hipReview.reset();
         $("timeline-wrap").hidden = true;
         $("empty-state").hidden = false;
       }
@@ -217,6 +219,7 @@ function renderList() {
 async function selectLog(id) {
   state.selected = id;
   state.data = null;
+  hipReview.reset();
   state.playhead = 1;
   $("search-result").textContent = "";
   $("nle-main").scrollTop = 0;
@@ -279,6 +282,7 @@ async function loadTimeline(opts) {
     const rec = state.logs.find(r=>r.id===state.selected);
     if (rec) {rec.counts=data.counts;rec.file_quality=data.file_quality;renderList();}
     renderCounts(data.counts || {});
+    hipReview.load(data);
     renderSummary(data.summaries || []);
     rebuildViewLines();
     renderLabels();
@@ -297,6 +301,7 @@ async function loadTimeline(opts) {
     if (requestId !== state.requestId) return;
     $("prev-anomaly").disabled = $("next-anomaly").disabled = false;
     state.data = null;
+    hipReview.reset();
     renderSummary([]);
     $("counts").textContent = "无法分析";
     $("event-detail").textContent = "";
@@ -349,6 +354,7 @@ function summaryCard(s) {
   uid.textContent = full.slice(0, 8);
   uid.title = full;
   card.append(title, uid);
+  hipReview.addShortcut(card, s.uuid);
   if (!s.started) {
     const idle = document.createElement("div");
     idle.className = "ps-idle";
@@ -1273,7 +1279,7 @@ function bindSplit() {
 
 function bindKeys() {
   window.addEventListener("keydown", (ev) => {
-    if (!state.data) return;
+    if (!state.data || $("hip-review").open) return;
     const tag = (ev.target && ev.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA") return;
     if (ev.key === "ArrowLeft") {
@@ -1389,4 +1395,9 @@ bindSplit();
 bindKeys();
 bindLayout();
 refreshSpec();
-refreshLogs();
+refreshLogs().then(() => {
+  // Existing review links select the log. Only a user action opens the dialog.
+  const id = new URLSearchParams(location.hash.slice(1)).get("hip-check");
+  if (!id || state.selected || !state.logs.some(log => log.id === id)) return;
+  return selectLog(id);
+});
