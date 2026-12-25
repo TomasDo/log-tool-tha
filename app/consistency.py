@@ -69,12 +69,18 @@ def _samples(events):
     for ev in events:
         eid = ev["event_id"]
         if eid in ("hip_register", "hip_error", "hip_error_invalid",
-                   "clear_sparse", "clear_dense", "undo_sparse", "undo_dense"):
+                   "clear_sparse", "clear_dense", "unlock_coarse", "undo_sparse", "undo_dense"):
             pending.clear()
             yield eid, ev
             continue
         key = ev.get("thread")
         prior = pending.pop(key, None)
+        if not ev.get("parsed") or not key:
+            continue
+        # FITRegister writes the three records separately. Preserve legacy
+        # second precision and require monotonically ordered same-thread data.
+        if prior and (prior[2][:8] != ev["time"][:8] or prior[2] > ev["time"]):
+            prior = None
         msg = ev.get("message", "").strip()
         match = SAMPLE.match(msg)
         if match:
@@ -84,12 +90,12 @@ def _samples(events):
             pos = _numbers(xyz.groups(), 3) if xyz else None
             if frame.lower() == "hipmarker":
                 p = dict(line=ev["line"], time=ev["time"], xyz=pos, closure_mm=None)
-                pending[key] = (kind, p)
+                pending[key] = (kind, p, ev["time"])
                 yield kind, p
-            elif prior and prior[0] == kind and pos and prior[1]["time"] == ev["time"]:
+            elif prior and prior[0] == kind and pos:
                 p = prior[1]
                 p.update(probe_ndi=pos, probe_line=ev["line"])
-                pending[key] = ("pose", p)
+                pending[key] = ("pose", p, ev["time"])
             elif not prior or prior[0] != kind:
                 # A probe-only record cannot substitute for a hip-marker point.
                 yield kind, dict(line=ev["line"], time=ev["time"], xyz=None,
@@ -97,7 +103,7 @@ def _samples(events):
         elif prior and prior[0] == "pose" and (match := POSE.match(msg)):
             p = prior[1]
             pose = _numbers(match[1].split(","), 7)
-            if pose and p["xyz"] and p["time"] == ev["time"]:
+            if pose and p["xyz"]:
                 p.update(marker_ndi=pose, marker_line=ev["line"],
                          closure_mm=_closure(p["xyz"], p["probe_ndi"], pose))
 
@@ -136,6 +142,7 @@ def _rounds(block):
     changed = False
     first_point = None
     entered = block[0]["line"]
+    retained_dense = False
 
     def note(item, text):
         notes.append(dict(line=item["line"], text=text))
@@ -153,7 +160,7 @@ def _rounds(block):
         if eid == "hip_register":
             entered = item["line"]
         elif eid in active:
-            if eid == "sparse" and active["dense"]:
+            if eid == "sparse" and active["dense"] and not retained_dense:
                 # Never silently attach a new coarse sequence to old dense points.
                 finish()
                 active = {"sparse": [], "dense": []}
@@ -161,11 +168,22 @@ def _rounds(block):
             first_point = first_point or item
             active[eid].append(item)
             changed = True
+        elif eid == "unlock_coarse":
+            retained_dense = bool(active["dense"])
+            if retained_dense:
+                first_point = active["dense"][0]
+                note(item, "解锁清空粗点，保留密集点，后续计算仍归原轮")
+            else:
+                finish()
+                note(item, "解锁清空粗点，未记录密集点")
+            active["sparse"] = []
         elif eid == "clear_sparse":
+            retained_dense = False
             finish()
             active = {"sparse": [], "dense": []}
             note(item, "清空稀疏点，后续采集重新计轮")
         elif eid == "clear_dense":
+            retained_dense = False
             finish()
             active["dense"] = []
             note(item, "清空密集点，保留此前稀疏点")
@@ -177,7 +195,9 @@ def _rounds(block):
                 if first_point is removed:
                     first_point = None
                 changed = bool(first_point)
-                if not active[kind] and current:
+                if not active["dense"]:
+                    retained_dense = False
+                if not active[kind] and current and not retained_dense:
                     current, changed, first_point = None, False, None
             else:
                 note(item, "撤销操作缺少对应的采点记录")

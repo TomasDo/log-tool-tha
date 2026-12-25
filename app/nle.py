@@ -70,20 +70,54 @@ def _msg(ev: dict) -> str:
     return ev.get("message") or ev.get("raw") or ""
 
 
+def _plan_openings(events: list[dict]) -> dict:
+    """Oberon logs side, cup and projection while opening, before the UUID.
+
+    Move the boundary to the first opening record for that load. An intervening
+    surgery, startup, or second side record stops the look-back. Older logs may
+    put metadata after their UUID, which still works without a future load.
+    """
+    openings = {}
+    load = None
+    for ev in reversed(events):
+        eid = ev.get("event_id")
+        if eid == "plan_load":
+            load = ev["line"]
+            openings[load] = (load, _extract_uuid(_msg(ev)))
+        elif eid in ("startup", "exit", "crash", "operation_start", "page_postop",
+                     "page_prepare", "page_hip", "page_femur", "plan_save_failed"):
+            load = None
+        elif load and eid in ("operation_side", "xray_unavailable"):
+            _, uid = openings[load]
+            openings[load] = (ev["line"], uid)
+            if eid == "operation_side":
+                load = None
+    return dict(openings.values())
+
+
 def annotate_context(events: list[dict]) -> None:
+    openings = _plan_openings(events)
     session = 0
     closed = True
+    launching = False
     case = None
     page = ""
     task = ""
     for ev in events:
         eid = ev.get("event_id")
-        if eid == "startup" or closed:
+        # Qt configuration is emitted before the startup banner on 2.11.
+        graphics = eid in ("graphics_configured", "graphics_config_failed")
+        if closed or graphics or (eid == "startup" and not launching):
             session += 1
             closed = False
             case, page, task = None, "", ""
-        if eid == "plan_load":
-            case = _extract_uuid(_msg(ev))
+        if graphics:
+            launching = True
+        if eid in ("startup", "exit", "crash", "plan_load", "operation_start"):
+            launching = False
+        ev["plan_boundary"] = ev["line"] in openings
+        if ev["plan_boundary"]:
+            case = openings[ev["line"]]
             page = task = ""
         if ev.get("track") == "l1":
             page, task = eid, ""
@@ -208,7 +242,7 @@ def collect_cut_deltas(events: list[dict]) -> tuple[list[dict], list[dict]]:
     for ev in events:
         ctx = (ev.get("session_id"), ev.get("case_id"))
         eid = ev.get("event_id")
-        if ctx != boundary or eid in ("startup", "plan_load", "exit", "crash"):
+        if ctx != boundary or ev["plan_boundary"] or eid in ("startup", "exit", "crash"):
             targets = {}
             boundary = ctx
         msg = _msg(ev)
@@ -410,7 +444,7 @@ def build_page_tracks(events, line_count, times):
     for ev in events:
         current = (ev.get("session_id"), ev.get("case_id"))
         eid, track = ev.get("event_id"), ev.get("track")
-        if boundary != current or eid in ("startup", "plan_load", "exit", "crash"):
+        if boundary != current or ev["plan_boundary"] or eid in ("startup", "exit", "crash"):
             close(1, ev["line"] - 1)
             boundary = current
         if track in ("l1", "l2", "l3"):
@@ -463,7 +497,27 @@ def build_page_tracks(events, line_count, times):
         for sp in buckets[key]:
             hit = [e for e in events if sp["start"] <= e["line"] <= sp["end"]]
             errors = {}
+            dense = 0
+            rejection = None
             for ev in hit:
+                eid = ev.get("event_id", "")
+                if eid == "dense_sample":
+                    dense += 1
+                elif eid == "undo_dense":
+                    dense = max(0, dense - 1)
+                elif eid in ("clear_sparse", "clear_dense"):
+                    dense = 0
+                elif eid == "unlock_coarse" and sp["event_id"] == "hip_register":
+                    if dense:
+                        sp["result_state"] = "解锁仅清空粗点，保留已有密集点和此前计算记录"
+                    else:
+                        errors.pop("RMS", None)
+                        sp["result_state"] = "解锁清空粗点，未见可保留的密集点"
+                if eid.startswith("sleeve_rejected_") or eid == "pure_guider_reversed":
+                    errors.pop("末端", None)
+                    rejection = f"{ev['step']}，见行 {ev['line']}"
+                elif eid in ("effector_error", "effector_error_invalid"):
+                    rejection = None
                 invalid_label = {
                     "probe_error_invalid": "探针",
                     "effector_error_invalid": "末端",
@@ -488,6 +542,8 @@ def build_page_tracks(events, line_count, times):
                         threshold=ev.get("threshold"),
                     )
                     sp.pop("result_state", None)
+            if rejection and sp["event_id"] == "page_prepare":
+                sp["result_state"] = rejection
             if errors:
                 sp["errors"] = list(errors.values())
                 sp["error_max"] = max(e["value"] for e in errors.values())
@@ -523,10 +579,11 @@ def build_sessions_and_cases(events, line_count, times):
         if sid not in physical:
             physical[sid] = {"partial": eid != "startup", "version": None}
             pending = {}
-        ver = _extract_version(msg)
+        ver = _extract_version(msg) if eid == "startup" else None
         if ver:
             physical[sid]["version"] = ver
         if eid == "startup":
+            physical[sid]["partial"] = False
             markers.append(
                 dict(
                     line=ev["line"],
@@ -541,9 +598,11 @@ def build_sessions_and_cases(events, line_count, times):
         if uid and uid not in meta:
             order.append(uid)
             meta[uid] = dict(pending)
+        if uid:
+            pending = {}
         target = meta[uid] if uid else pending
-        cm = CUP_TYPE_RE.search(msg)
-        sm = SIDE_RE.search(msg)
+        cm = CUP_TYPE_RE.search(msg) if eid == "cup_type" else None
+        sm = SIDE_RE.search(msg) if eid == "operation_side" else None
         if cm:
             target["cup"] = cm[1].rstrip(",")
         if sm:
@@ -630,7 +689,7 @@ def _special_index(
             continue
         if ev.get("event_id") == "startup":
             spec[line - 1] = "startup"
-        elif _extract_version(msg) and spec[line - 1] != "startup":
+        elif ev.get("source") != "structured" and _extract_version(msg) and spec[line - 1] != "startup":
             spec[line - 1] = "version"
     return spec
 
@@ -691,7 +750,7 @@ def uuid_ranges(events, line_count):
     start = None
     for ev in events:
         current = ev.get("case_id")
-        if current != uid or ev.get("event_id") == "plan_load":
+        if current != uid or ev["plan_boundary"]:
             if uid and start is not None:
                 out.setdefault(uid, []).append((start, ev["line"] - 1))
             uid = current
@@ -732,7 +791,7 @@ def _planning_snapshot(evs):
     post = None
     for ev in evs:
         sid = ev.get("session_id")
-        if ev.get("event_id") == "plan_load":
+        if ev.get("plan_boundary"):
             closed.discard(sid)
         if ev.get("event_id") in ("hip_polish", "hip_cup", "page_postop"):
             closed.add(sid)
@@ -852,8 +911,15 @@ def build_nle(
         raw_lines, marks, noise, specials, center=center, window=window
     )
     by_line = {}
+    blocks = {}
     for ev in events:
-        for ln in range(ev["line"], ev.get("line_end", ev["line"]) + 1):
+        start, end = ev["line"], ev.get("line_end", ev["line"])
+        if end < lo or start > hi:
+            continue
+        if end > start:
+            # Store a stack once, even when only its tail is in this window.
+            blocks[start] = ev["raw"]
+        for ln in range(max(lo, start), min(hi, end) + 1):
             by_line[ln] = ev
     for row in lines:
         ev = by_line.get(row["n"], {})
@@ -869,6 +935,11 @@ def build_nle(
                     "context",
                     "metrics",
                     "notes",
+                    "line",
+                    "line_end",
+                    "value_mm",
+                    "threshold",
+                    "trace",
                 )
             }
         )
@@ -883,6 +954,7 @@ def build_nle(
     }
     return {
         "line_count": line_count,
+        "blocks": blocks,
         "lines": lines,
         "lines_windowed": windowed,
         "lines_start": lo,

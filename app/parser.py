@@ -7,9 +7,10 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 from spec import Spec
+from telemetry import annotate_trace
 
 LOG_RE = re.compile(
-    r"^\[(\d{2}:\d{2}:\d{2}) ([+\-]\d{2}:?\d{2})\] "
+    r"^\[(\d{2}:\d{2}:\d{2}(?:\.\d{3})?) ([+\-]\d{2}:?\d{2})\] "
     r"\[(\w+)\] "
     r"\[---([TDIWEC])---\] "
     r"\[thread (\d+)\] ?(.*)$"
@@ -20,6 +21,22 @@ CST = timezone(timedelta(hours=8))
 MAX_EVENTS_PAYLOAD = 50_000
 
 STARTUP_APP = "Oberon Application Startup"
+# UUID loads, operation side and operation starts are shared with Titan.
+OBERON_MESSAGES = (
+    STARTUP_APP, "switch register hip step", "hip register calculate error",
+    "ras coordinate realtime", "app coordinate realtime", "ras coordinate plan",
+    "app coordinate plan", "enter hip navigation", "switch polish hip step",
+    "switch install hip", "switch verify hip cup", "probe2hipmarker ",
+    "hipmarker2ndi ", "modify hip sparse point", "switch cup type:",
+    "planviewer hand over,plan inclination:", "sleeve calibration rejected:",
+    "pure guider calibration aborted:", "command fusion ", "command fusion:",
+    "fusion input:", "fusion transition:", "fusion stop ", "fusion load ",
+    "fusion manual load requested:", "fusion torque gate:", "fusion hold ",
+    "fusion line ", "fusion tracking ", "fusion warning:",
+    "robot command sent:", "robot command receipt:",
+    "robot command UDP write failed:", "robot protocol rejected:",
+    "robot reply rejected:", "robot status rejected:", "gravity protocol rejected:",
+)
 
 
 def extract_date_from_name(name: str) -> str | None:
@@ -142,32 +159,37 @@ def inspect_content(content: bytes) -> dict:
     text = content.decode("utf-8", errors="replace")
     if not content or not text.strip("\ufeff\x00 \r\n\t"):
         raise ValueError("日志为空或全部为零字节，无法分析")
-    if "Titan Application Startup" in text:
-        raise ValueError("检测到 Titan 日志，本工具仅分析 Oberon")
-    oberon = any(
-        token in text
-        for token in (
-            "Oberon Application Startup",
-            "start load plan uuid",
-            "switch register hip step",
-            "hip register calculate error",
-            "ras coordinate realtime",
-            "app coordinate realtime",
-            "switch polish hip step",
-            "switch install hip cup step",
-        )
-    )
+    startup = oberon = shared = False
+    parsed = malformed = 0
+    for line in text.splitlines():
+        line = line.lstrip("\ufeff")
+        m = LOG_RE.match(line)
+        message = m.group(6) if m else line
+        if message.startswith("Titan Application Startup"):
+            raise ValueError("检测到 Titan 日志，本工具仅分析 Oberon")
+        if not m:
+            if line.startswith("[") and "[thread " in line:
+                malformed += 1
+            continue
+        parsed += 1
+        startup |= message.startswith(STARTUP_APP)
+        oberon |= message.startswith(OBERON_MESSAGES)
+        shared |= message.startswith("start load plan uuid")
     warnings = []
-    if not oberon:
+    if not parsed:
+        warnings.append("未解析到标准日志行，请核对时间戳与文件格式，仅供原文查看")
+    elif not oberon:
         warnings.append("无法确认是 Oberon 日志，仅供原文查看")
-    elif STARTUP_APP not in text:
+    elif not startup:
         warnings.append("日志片段缺少软件启动行，记录可能不完整")
+    if malformed and parsed:
+        warnings.append(f"{malformed} 行日志头格式异常，请结合原文复核")
     if "\x00" in text:
         warnings.append("文件包含零字节，部分记录可能损坏")
     return {
         "product": "oberon" if oberon else "unknown",
         "analyzable": oberon,
-        "partial": oberon and STARTUP_APP not in text,
+        "partial": (oberon or shared) and not startup,
         "warnings": warnings,
     }
 
@@ -195,6 +217,9 @@ def classify_events(events: list[dict], spec: Spec) -> list[dict]:
         for e in events
     ]
     for i, (ev, cls) in enumerate(zip(events, classes)):
+        # A malformed block can contain arbitrary text from several messages.
+        if not ev["parsed"] and cls.get("event_id") != "crash":
+            cls = spec.classify("", "", None)
         eid = cls.get("event_id")
         error_level = ev.get("level") in ("E", "C")
         if eid in ("startup", "plan_load"):
@@ -289,6 +314,7 @@ def classify_events(events: list[dict], spec: Spec) -> list[dict]:
             }
         )
         out.append(item)
+    annotate_trace(out)
     return out
 
 
@@ -385,7 +411,7 @@ def to_public_event(ev: dict, idx: int) -> dict:
                 "context",
                 "metrics",
                 "notes",
-                "threshold",
+                "trace",
             )
         },
     }
@@ -409,11 +435,10 @@ def parse_and_classify(
         date_source = "mtime" if source_mtime is not None else "unknown"
     text = content.decode("utf-8", errors="replace")
     lines = text.splitlines()
-    raw_events = parse_log_lines(lines, file_date)
-    events = classify_events(raw_events, spec)
     if quality["analyzable"]:
         from nle import collect_cut_deltas
 
+        events = classify_events(parse_log_lines(lines, file_date), spec)
         collect_cut_deltas(events)
     else:
         events = []

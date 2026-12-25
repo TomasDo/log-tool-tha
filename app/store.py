@@ -21,6 +21,24 @@ def _now() -> str:
     return datetime.now(CST).isoformat(timespec="seconds")
 
 
+def analysis_fields(meta: dict) -> dict:
+    """Refresh every analysis-derived field, including legacy index entries."""
+    fields = {
+        "file_quality": meta.get("file_quality"),
+        "line_count": meta.get("line_count", 0),
+        "parsed_count": meta.get("parsed", 0),
+        "start_time": meta.get("start_time"),
+        "end_time": meta.get("end_time"),
+        "counts": {
+            key: meta.get(key, 0)
+            for key in ("total", "key", "anomaly", "noise", "shown")
+        },
+    }
+    if meta.get("date") is not None:
+        fields.update(date=meta["date"], date_source=meta.get("date_source"))
+    return fields
+
+
 def locked(method):
     @wraps(method)
     def call(self, *args, **kwargs):
@@ -104,20 +122,9 @@ class Store:
             "size": size,
             "sha256": digest,
             "source_mtime": meta.get("source_mtime"),
-            "file_quality": meta.get("file_quality"),
-            "line_count": meta.get("line_count", 0),
-            "parsed_count": meta.get("parsed", 0),
             "date": meta.get("date"),
             "date_source": meta.get("date_source"),
-            "start_time": meta.get("start_time"),
-            "end_time": meta.get("end_time"),
-            "counts": {
-                "total": meta.get("total", 0),
-                "key": meta.get("key", 0),
-                "anomaly": meta.get("anomaly", 0),
-                "noise": meta.get("noise", 0),
-                "shown": meta.get("shown", 0),
-            },
+            **analysis_fields(meta),
             "imported_at": _now(),
         }
         data.setdefault("logs", []).append(rec)
@@ -129,22 +136,7 @@ class Store:
         data = self._load()
         for rec in data.get("logs", []):
             if rec["id"] == log_id:
-                for key in (
-                    "date",
-                    "date_source",
-                    "file_quality",
-                    "start_time",
-                    "end_time",
-                ):
-                    if (
-                        key not in ("date", "date_source")
-                        or meta.get("date") is not None
-                    ):
-                        rec[key] = meta.get(key)
-                rec["counts"] = {
-                    key: meta.get(key, 0)
-                    for key in ("total", "key", "anomaly", "noise", "shown")
-                }
+                rec.update(analysis_fields(meta))
         self._save(data)
 
     def add_from_path(self, src: Path, original_name: str | None, meta: dict) -> dict:

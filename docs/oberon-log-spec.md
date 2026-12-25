@@ -21,6 +21,7 @@
 行格式（spdlog Daily_logger）：
 
 ```
+[HH:MM:SS.sss +08:00] [Daily_logger] [---L---] [thread N] message
 [HH:MM:SS +08:00] [Daily_logger] [---L---] [thread N] message
 ```
 
@@ -116,6 +117,8 @@
 | ^ras coordinate realtime\b | regex | 实测外展/前倾/深度 | key | show | none |  | 过程位姿快照，非最终验证；全零忽略，偏差仅提示，错误级/无效数值仍红色 | measured_ras |  |  |
 | ^ras coordinate plan\b | regex | 方案外展/前倾回显 | key | show | none |  | 不是实测 | target_ras |  |  |
 | cup verified point | contains | 杯验证点 | key | show | key |  | 坐标；完成证据看本句或进入 verify 步 | cup_sample | l3 | page_hip |
+| modify hip sparse point | prefix | 修改髋骨计划点 | key | show | key |  | 方案编辑，不计为采点 | edit_hip_sparse |  |  |
+| modify femur sparse point | prefix | 修改股骨计划点 | key | show | key |  | 方案编辑，不计为采点 | edit_femur_sparse |  |  |
 | sparse point | contains | 配准稀疏采集 | key | hide | none |  | 三级；完成看 RMSE | sparse_sample | l3 |  |
 | dense point | contains | 配准密采集 | key | hide | none |  | 三级 | dense_sample | l3 |  |
 | verify point | contains | 配准验证点 | key | hide | none |  | 勿与 cup verified point 混淆（表内更长串优先） | verify_sample | l3 |  |
@@ -129,7 +132,7 @@
 
 ## 异常操作（红色重点标注）
 
-匹配顺序（硬编码）：级别 E/C（含空 `---E---`）保留最高严重程度。内容先匹配异常表；设置、切换及设备控制操作优先于噪声，并保留已有页面/步骤/具名参数的分类；其他记录按噪声表 → 步骤映射 + 关键信息 → 未匹配隐藏。
+匹配顺序（硬编码）：级别 E/C（含空 `---E---`）保留最高严重程度。结构化消息先按开头识别，避免载荷文本误触发其他事件。其余内容先匹配异常表；设置、切换及设备控制操作优先于噪声，并保留已有页面/步骤/具名参数的分类；其他记录按噪声表 → 步骤映射 + 关键信息 → 未匹配隐藏。
 
 | 日志匹配 | 匹配方式 | 软件步骤 | 类别 | 时间轴 | 标注 | 说明 | 事件ID | 轨道 | 父页面 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -152,6 +155,8 @@ Oberon 主集现场日志没有 `connect ndi failed`（那是混入的 Titan 拷
 | record torque | contains | 扭矩转储 | noise | hide | none | |  |  |  |
 | current joint | contains | 关节角转储 | noise | hide | none | |  |  |  |
 | ^ras coordinate realtime anteversion:0 , inclination:0, depth:0\s*$ | regex | 页面切换零 RAS | noise | hide | none | 不当实测 |  |  |  |
+| probe2ndi sparse point | prefix | 探针 NDI 稀疏坐标 | noise | hide | none | 配套坐标，不重复计入采集轨 | probe_ndi_sparse |  |  |
+| probe2ndi dense point | prefix | 探针 NDI 密集坐标 | noise | hide | none | 配套坐标，不重复计入采集轨 | probe_ndi_dense |  |  |
 | hipmarker2ndi | contains | 髋标记 NDI | noise | hide | none | |  |  |  |
 
 ---
@@ -170,7 +175,7 @@ RAS/APP 实测分别对照同一方案、同一会话内最近的同坐标系显
 
 ## 必要步骤 / 方案汇总
 
-同一 `plan uuid` 的多次会话合成一台手术。只评估出现过 `start operation` 的 uuid；已加载但未开始显示「未开始手术」，不把每步标成未做。没有 uuid 的空启动不出卡片。
+同一 `plan uuid` 的多次会话合成一台手术。只评估出现过 `start operation` 的 uuid；未记录开始时显示「未见开始手术记录」，不把每步标成未做。没有 uuid 的空启动不出卡片。
 
 必要步骤（仅 `start operation` 之后）：
 
@@ -242,7 +247,7 @@ RAS/APP 实测分别对照同一方案、同一会话内最近的同坐标系显
 | terminating sirius | contains | Sirius 结束中 | robot | show | none | sirius_stop | device |  | 样本与源码；当前源码新增变体按源码测试 |
 | terminated sirius | contains | Sirius 已结束 | robot | show | none | sirius_stop | device |  | 样本与源码；当前源码新增变体按源码测试 |
 | clear sparse | contains | 清空粗配准点 | key | show | key | clear_sparse | l3 |  | 样本／当前源码；保留操作历史，不当作新的配准结果 |
-| clear coarse register points on unlock | contains | 解锁清空粗配准点 | key | show | key | clear_sparse | l3 |  | 样本／当前源码；保留操作历史，不当作新的配准结果 |
+| clear coarse register points on unlock | prefix | 解锁清空粗配准点 | key | show | key | unlock_coarse | l3 |  | 仅清空粗点，已有精配准时保留密集点 |
 | clear collected register points on unlock | contains | 解锁清空已采配准点 | key | show | key | clear_sparse | l3 |  | 旧版解锁记录，采集点检查从此重新记录 |
 | clear dense | contains | 清空精配准点／回退粗配准 | key | show | key | clear_dense | l3 |  | 样本／当前源码；保留操作历史，不当作新的配准结果 |
 | undo sparse | contains | 撤销粗配准采集 | key | show | key | undo_sparse | l3 |  | 样本／当前源码；保留操作历史，不当作新的配准结果 |
@@ -418,3 +423,53 @@ RAS/APP 实测分别对照同一方案、同一会话内最近的同坐标系显
 - 标定/配准阈值规则派生 `probe_error_invalid` / `effector_error_invalid` / `hip_error_invalid`。负误差、非有限数或无法解析的误差为异常，不满足有效结果证据。
 - 坐标分析派生 `plan_legacy_invalid` / `target_ras_invalid` / `target_app_invalid` / `measured_ras_invalid` / `measured_app_invalid`；无效目标清除该坐标系的旧目标，无效实测不保留为当前有效快照。旧有效记录仍可在原文查看。
 - 当前现场样本没有无效数值，新规则使用合成边界样例验证。详见 [异常识别复核记录](anomaly-review-2026-10-28.md)。
+
+## 结构化消息（Oberon 2.11）
+
+同一会话与方案内，按 run 查询融合状态，按 index 查询命令。没有 run 的融合记录只有在已知活动轮次时才关联，并标明推定来源。回执只证明收到了应答。停止发送、等待、确认和超时按原文分别列出，不能用条数相减推断未停止次数。标定拒绝保留程序给出的原因及适用限值，工具的通用误差排查值保持独立。
+
+| 日志匹配 | 匹配方式 | 软件步骤 | 类别 | 时间轴 | 标注 | 事件ID | 轨道 | 父页面 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| command fusion enabled: | prefix | 指令融合开关 | robot | show | key | fusion_enabled | device | | 具体开关值见原文 |
+| command fusion started: | prefix | 指令融合开始 | robot | show | key | fusion_started | device | | |
+| command fusion action: | prefix | 融合动作 | robot | show | none | fusion_action | device | | |
+| command fusion finished, | prefix | 指令融合结束 | robot | show | key | fusion_finished | device | | |
+| command fusion stopped: | prefix | 指令融合终止 | robot | show | key | fusion_stopped | device | | 终止原因见原文，停止确认单列 |
+| command fusion: unexpected robot motion status | prefix | 机器人运动状态异常 | robot | show | anomaly | fusion_motion_unexpected | device | | |
+| fusion input: | prefix | 融合输入（按键／脚踏） | robot | show | none | fusion_input | device | | |
+| fusion transition: | prefix | 融合阶段切换 | robot | show | none | fusion_transition | device | | |
+| fusion tracking warning: | prefix | 融合跟踪提示变化 | robot | show | key | fusion_tracking_warning | device | | visible 记录提示是否显示 |
+| fusion tracking changed: | prefix | 融合跟踪状态变化 | robot | show | key | fusion_tracking_changed | device | | |
+| fusion stop sent: | prefix | 融合停止发送 | robot | show | none | fusion_stop_sent | device | | 仅为发送记录 |
+| fusion stop waiting: | prefix | 融合停止等待 | robot | show | none | fusion_stop_waiting | device | | |
+| fusion stop confirmed: | prefix | 融合停止确认 | robot | show | key | fusion_stop_confirmed | device | | |
+| fusion stop timeout: | prefix | 融合停止超时 | robot | show | anomaly | fusion_stop_timeout | device | | 取消自动恢复 |
+| fusion manual load requested: | prefix | 融合手动负载请求 | robot | show | key | fusion_manual_load_requested | device | | |
+| fusion load sent: | prefix | 融合负载发送 | robot | show | none | fusion_load_sent | device | | |
+| fusion load acknowledged: | prefix | 融合负载确认 | robot | show | key | fusion_load_acknowledged | device | | |
+| fusion torque gate: | prefix | 融合扭矩检查 | robot | show | none | fusion_torque_gate | device | | |
+| fusion line recovery: | prefix | 融合直线运动恢复处理 | robot | show | key | fusion_line_recovery | device | | 触发原因见原文 |
+| fusion line dispatch: | prefix | 融合直线运动下发 | robot | show | none | fusion_line_dispatch | device | | |
+| fusion line dispatched: | prefix | 融合直线运动下发状态 | robot | show | none | fusion_line_dispatched | device | | |
+| fusion hold current TCP before stop: | prefix | 融合停止前保持 TCP | robot | show | none | fusion_hold | device | | |
+| fusion hold skipped: | prefix | 融合跳过 TCP 保持 | robot | show | key | fusion_hold_skipped | device | | 位姿无效，继续请求停止 |
+| fusion warning: | prefix | 融合警告 | robot | show | key | fusion_warning | device | | 原因见原文 |
+| robot command sent: | prefix | 机器人指令发送尝试 | robot | show | none | command_sent | device | | 对照 UDP 实写字节与请求字节，另查写入失败和回执 |
+| robot command receipt: | prefix | 机器人指令回执 | robot | show | none | command_receipt | device | | 收到回执不代表运动完成 |
+| robot command UDP write failed: | prefix | 机器人指令 UDP 写入失败 | robot | show | anomaly | command_write_failed | device | | |
+| gravity protocol rejected: | prefix | 重力协议拒绝 | robot | show | anomaly | gravity_protocol_rejected | device | | 原因、字段和序号见原文 |
+| robot protocol rejected: | prefix | 机器人协议拒绝 | robot | show | anomaly | robot_protocol_rejected | device | | 缺少分隔符或载荷 |
+| robot reply rejected: invalid integer | prefix | 机器人回复拒绝 · 无效整数 | robot | show | anomaly | robot_reply_integer | device | | |
+| robot reply rejected: missing fields | prefix | 机器人回复拒绝 · 字段不足 | robot | show | anomaly | robot_reply_missing | device | | |
+| robot status rejected: invalid integer | prefix | 机器人状态拒绝 · 无效整数 | robot | show | anomaly | robot_status_integer | device | | |
+| robot status rejected: missing fields | prefix | 机器人状态拒绝 · 字段不足 | robot | show | anomaly | robot_status_missing | device | | |
+| sleeve calibration rejected: no valid samples | prefix | 套筒标定拒绝 · 无有效样本 | robot | show | anomaly | sleeve_rejected_empty | device | page_prepare | 程序已拒绝 |
+| sleeve calibration rejected: non-finite | prefix | 套筒标定拒绝 · 结果或 RMSE 非有限数 | robot | show | anomaly | sleeve_rejected_nonfinite | device | page_prepare | 程序已拒绝 |
+| sleeve calibration rejected: effector side changed | prefix | 套筒标定拒绝 · 采集中末端换侧 | robot | show | anomaly | sleeve_rejected_side | device | page_prepare | 程序已拒绝 |
+| sleeve calibration rejected: JT00101V1_ | prefix | 套筒标定拒绝 · 型号角度偏差 | robot | show | anomaly | sleeve_rejected_angle | device | page_prepare | 程序已拒绝，角度限值仅适用于所述型号 |
+| sleeve calibration rejected: rmse_mm= | prefix | 套筒标定拒绝 · RMSE 超限 | robot | show | anomaly | sleeve_rejected_rmse | device | page_prepare | 程序已拒绝，限值以当前记录为准 |
+| pure guider calibration aborted: | prefix | 导向器标定中止 · 末端安装方向颠倒 | robot | show | anomaly | pure_guider_reversed | device | page_prepare | 程序已中止 |
+| Failed to save plan | prefix | 方案保存失败 | key | show | anomaly | plan_save_failed | | | |
+| Xray projection unavailable while opening plan | prefix | 打开方案时 X 光投影不可用 | key | show | key | xray_unavailable | | | 属于打开方案阶段 |
+| 图形兼容配置：已在 Qt 初始化前设置 LIBGL_DRI3_DISABLE=1 | prefix | 启动环境 · 图形兼容配置已设置 | lifecycle | show | none | graphics_configured | | | |
+| 图形兼容配置：设置 LIBGL_DRI3_DISABLE=1 失败 | prefix | 启动环境 · 图形兼容配置失败 | lifecycle | show | key | graphics_config_failed | | | 双屏镜像刷新兼容配置未生效 |

@@ -178,7 +178,7 @@ function createHipReview(jump) {
         mm(c.error_mm, 3), chosen ? mm(sets.get(r.n)?.span_mm) : "—",
         chosen && sets.has(r.n) ? el("b", "hc-current", "选用") : "—", line(c.line)];
     }));
-    const block = section("注册记录", hint("稀疏点用于粗注册，密集点用于精注册。同轮追加采点后重算仍归入原轮。点数按计算前的采点记录统计，无法从日志确认算法内部是否替换了某些点。"));
+    const block = section("注册记录", hint("稀疏点用于粗注册，密集点用于精注册。同轮追加采点后重算仍归入原轮。解锁只清粗点时保留密集点。普通粗点撤销和部分密集点撤销没有每日日志，点数仅代表可见记录，无法确认算法最终采用了哪些点。"));
     if (rows.length) block.append(table(["轮次", "计算", "时间", "稀疏点", "密集点", "注册误差 (mm)", "最大跨度 (mm)", "比较范围", "原文"], rows));
     if (g.notes.length) {
       const d = el("details", "hc-notes", el("summary", "", "分轮依据与未纳入记录 · " + g.notes.length + " 条"));

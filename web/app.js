@@ -136,7 +136,7 @@ async function refreshSpec() {
     const s = await api("/api/spec");
     const c = s.counts || {};
     $("spec-info").textContent =
-      `映射 ${c.mapping || 0} · 关键 ${c.key || 0} · 操作 ${c.operation || 0} · 异常 ${c.anomaly || 0} · 噪声 ${c.noise || 0}`;
+      `映射 ${c.mapping || 0} · 关键 ${c.key || 0} · 操作 ${c.operation || 0} · 结构化 ${c.structured || 0} · 异常 ${c.anomaly || 0} · 噪声 ${c.noise || 0}`;
   } catch (e) {
     $("spec-info").textContent = "规则未加载";
   }
@@ -256,12 +256,15 @@ async function loadTimeline(opts) {
   $("timeline-wrap").hidden = false;
   const term = $("term");
   if (!state.data) term.innerHTML = `<p class="hint" style="padding:12px">加载中…</p>`;
-  const qs = new URLSearchParams();
+  const qs = new URLSearchParams({window_only: "1"});
   if (opts && opts.center) qs.set("center", String(opts.center));
   if (preserve && !qs.has("center")) qs.set("center",String(state.playhead));
   if (opts && opts.window) qs.set("window", String(opts.window));
   if (opts && opts.q) {
-    qs.set("q", opts.q);qs.set("direction",opts.direction || "next");qs.set("after",String(opts.after || 0));
+    qs.set("q", opts.q);
+    qs.set("mode", opts.mode || "raw");
+    qs.set("direction", opts.direction || "next");
+    qs.set("after", String(opts.after || 0));
   }
   try {
     const data = await api(`/api/logs/${state.selected}/timeline?${qs.toString()}`);
@@ -279,6 +282,7 @@ async function loadTimeline(opts) {
     if (data.lines_windowed) bits.push(`终端窗口 ${data.lines_start}–${data.lines_end}`);
     bits.push(...((data.file_quality || {}).warnings || []));
     $("tl-meta").textContent = bits.join(" · ");
+    $("tl-meta").classList.toggle("warning", !!data.file_quality?.warnings?.length);
     const rec = state.logs.find(r=>r.id===state.selected);
     if (rec) {rec.counts=data.counts;rec.file_quality=data.file_quality;renderList();}
     renderCounts(data.counts || {});
@@ -358,7 +362,7 @@ function summaryCard(s) {
   if (!s.started) {
     const idle = document.createElement("div");
     idle.className = "ps-idle";
-    idle.textContent = "未开始手术";
+    idle.textContent = "未见开始手术记录";
     card.append(idle);
   } else {
     for (const st of s.steps || []) card.append(summaryStep(st));
@@ -1281,7 +1285,7 @@ function bindKeys() {
   window.addEventListener("keydown", (ev) => {
     if (!state.data || $("hip-review").open) return;
     const tag = (ev.target && ev.target.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (ev.key === "ArrowLeft") {
       ev.preventDefault();
       setPlayhead(state.playhead - 1);
@@ -1357,10 +1361,9 @@ $("reload-spec").addEventListener("click", async () => {
 
 function updateEventDetail() {
   const row=(state.data?.lines || []).find(l=>l.n===state.playhead);
-  const ev=(state.data?.events || []).find(e=>e.line<=state.playhead && e.line_end>=state.playhead);
   $("event-title").textContent = row ? `行 ${row.n} · ${row.step || "原始日志"}` : "点击事件查看证据与上下文";
   if (!row) {$("event-detail").textContent="";return;}
-  const parts=[row.step || "未映射事件", `行 ${ev?.line || row.n}–${ev?.line_end || row.n}`,
+  const parts=[row.step || "未映射事件", `行 ${row.line || row.n}–${row.line_end || row.n}`,
     row.session_id || "无会话", row.case_id ? `方案 ${row.case_id}` : "未关联方案",row.notes || ""];
   for (const m of row.metrics || []) {
     const unit=m.unit==="mm"?"mm":"°";
@@ -1369,9 +1372,34 @@ function updateEventDetail() {
       (m.unit==="deg" ? `；偏差提醒 >${m.limits.angle_key}° / 超阈值 >${m.limits.angle_anomaly}°` : ""));
     if (m.assessment_reason) parts.push(m.assessment_reason);
   }
-  if (ev?.value_mm!=null) parts.push(`误差 ${ev.value_mm} mm，排查阈值 >${ev.threshold} mm`);
-  parts.push(ev?.raw || row.raw);
-  $("event-detail").textContent=parts.filter(Boolean).join("\n");
+  if (row.value_mm != null) parts.push("误差 " + row.value_mm + " mm，排查阈值 >" + row.threshold + " mm");
+  const trace = row.trace || {};
+  const fields = trace.fields || {};
+  if (trace.run != null) parts.push("融合 run " + trace.run + (trace.inferred_run ? "（按当前轮次推定）" : ""));
+  if (trace.index != null) parts.push("指令 index " + trace.index);
+  if (trace.ambiguous_index) parts.push("同编号存在多次发送，未建立一一关联");
+  if (fields.phase) parts.push("阶段 " + fields.phase);
+  if (fields.from && fields.to) parts.push("阶段 " + fields.from + " → " + fields.to);
+  if (fields.udp_bytes && fields.requested_bytes) parts.push("UDP 写入 " + fields.udp_bytes + " 字节，请求 " + fields.requested_bytes + " 字节");
+  if (fields.reason) parts.push("原因 " + fields.reason);
+  const detail = $("event-detail");
+  detail.replaceChildren();
+  for (const [key, text] of Object.entries({
+    previous_run: "同轮上一条", next_run: "同轮下一条", previous_index: "关联发送",
+    next_index: "同编号反馈", error_line: "关联误差", rejection_line: "标定拒绝"
+  })) {
+    const line = trace[key];
+    if (!line) continue;
+    const jump = document.createElement("button");
+    jump.type = "button";
+    jump.textContent = text + " · 行 " + line;
+    jump.addEventListener("click", () => setPlayhead(line));
+    detail.append(jump);
+  }
+  if (detail.childElementCount) detail.append("\n");
+  parts.push(state.data.blocks?.[row.line] || row.raw);
+  detail.append(parts.filter(Boolean).join("\n"));
+  detail.scrollTop = 0;
 }
 function seekAnomaly(direction) {
   const lines=state.data?.ticks?.anomaly || [];
@@ -1381,8 +1409,20 @@ function seekAnomaly(direction) {
 }
 function searchLog(direction) {
   const q=$("search-log").value.trim();
-  if (q) loadTimeline({q,direction,after:state.playhead});
+  const mode = $("search-mode").value;
+  if (q) loadTimeline({q, mode, direction, after:state.playhead});
 }
+$("search-mode").addEventListener("change", () => {
+  const input = $("search-log");
+  const prompts = {
+    raw: "搜索原文（包含隐藏行）", event: "中文事件名或事件 ID",
+    run: "输入 run 编号", index: "输入 index 编号", phase: "输入完整阶段名"
+  };
+  input.placeholder = prompts[$("search-mode").value];
+  input.value = "";
+  $("search-result").textContent = "";
+  input.focus();
+});
 $("prev-anomaly").addEventListener("click",()=>seekAnomaly(-1));
 $("next-anomaly").addEventListener("click",()=>seekAnomaly(1));
 $("search-prev").addEventListener("click",()=>searchLog("prev"));

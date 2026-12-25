@@ -9,6 +9,7 @@ import re
 import tempfile
 import sys
 import traceback
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -28,7 +29,7 @@ from parser import (  # noqa: E402
     summarize,
 )
 from spec import Spec  # noqa: E402
-from store import Store  # noqa: E402
+from store import Store, analysis_fields  # noqa: E402
 
 WEB_DIR = ROOT / "web"
 HOST = "0.0.0.0"
@@ -51,6 +52,26 @@ MIME = {
     ".ico": "image/x-icon",
     ".png": "image/png",
 }
+
+
+@lru_cache(maxsize=256)
+def _index_meta(path, stamp, size, name, source_mtime, rules_loaded):
+    # Only keep aggregate information. File changes and spec reloads invalidate
+    # the cache; raw lines and patient messages stay out of it.
+    _, meta = parse_and_classify(path, SPEC, name, source_mtime)
+    return analysis_fields(meta)
+
+
+def _refresh_record(rec):
+    try:
+        path = STORE.stored_path(rec)
+        stat = path.stat()
+        rec.update(_index_meta(path, stat.st_mtime_ns, stat.st_size,
+                               rec.get("original_name"), rec.get("source_mtime"),
+                               SPEC.loaded_at))
+    except (OSError, ValueError) as exc:
+        rec["file_quality"] = {"analyzable": False, "warnings": [str(exc)]}
+        rec["counts"] = {}
 
 
 def _json_bytes(obj) -> bytes:
@@ -97,7 +118,9 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "OberonLogTool/1.0"
 
     def log_message(self, fmt: str, *args) -> None:
-        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+        # A search string may include private data. Keep only method and path.
+        path = getattr(self, "path", "").partition("?")[0]
+        sys.stderr.write(f"{self.command} {path}\n")
 
     def _send(
         self, code: int, body: bytes, content_type: str, extra: dict | None = None
@@ -184,6 +207,7 @@ class Handler(BaseHTTPRequestHandler):
                     "counts": SPEC.counts(),
                     "mtime": SPEC.mtime,
                     "rules": {
+                        "structured": [r["match"] for r in SPEC.structured],
                         "anomaly": [r["match"] for r in SPEC.anomaly],
                         "noise": [r["match"] for r in SPEC.noise],
                         "mapping": [r["match"] for r in SPEC.mapping],
@@ -196,21 +220,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/logs":
             logs = STORE.list_logs()
             for rec in logs:
-                try:
-                    _, meta = parse_and_classify(
-                        STORE.stored_path(rec),
-                        SPEC,
-                        rec.get("original_name"),
-                        rec.get("source_mtime"),
-                    )
-                    rec["counts"] = {
-                        key: meta.get(key, 0)
-                        for key in ("total", "key", "anomaly", "noise", "shown")
-                    }
-                    rec["file_quality"] = meta["file_quality"]
-                except (OSError, ValueError) as exc:
-                    rec["file_quality"] = {"analyzable": False, "warnings": [str(exc)]}
-                    rec["counts"] = {}
+                _refresh_record(rec)
             self._json(200, {"logs": logs})
             return
         parts = path.strip("/").split("/")
@@ -222,6 +232,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "log not found"})
                 return
             if len(parts) == 3:
+                _refresh_record(rec)
                 self._json(200, rec)
                 return
             if len(parts) == 4 and parts[3] == "timeline":
@@ -257,13 +268,37 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             window = None
         search = (qs.get("q") or [""])[0].casefold()
+        mode = (qs.get("mode") or ["raw"])[0]
         direction = (qs.get("direction") or ["next"])[0]
-        after = int((qs.get("after") or ["0"])[0])
-        matches = [
-            i
-            for i, raw in enumerate(raw_lines, 1)
-            if search and search in raw.casefold()
-        ]
+        try:
+            after = int((qs.get("after") or ["0"])[0])
+        except ValueError:
+            self._json(400, {"error": "after 应为行号"})
+            return
+        if mode not in ("raw", "event", "run", "index", "phase"):
+            self._json(400, {"error": "未知搜索方式"})
+            return
+        matches = []
+        if search and mode == "raw":
+            matches = [
+                i for i, raw in enumerate(raw_lines, 1) if search in raw.casefold()
+            ]
+        elif search:
+            # These searches use all events, before filtering or windowing.
+            for ev in events:
+                trace = ev.get("trace", {})
+                if mode == "event":
+                    hit = search in ev["step"].casefold() or search in ev["event_id"].casefold()
+                elif mode == "phase":
+                    fields = trace.get("fields", {})
+                    hit = any(
+                        search == fields.get(key, "").casefold()
+                        for key in ("phase", "from", "to", "next_phase")
+                    )
+                else:
+                    hit = search == trace.get(mode, "").casefold()
+                if hit:
+                    matches.append(ev["line"])
         candidates = reversed(matches) if direction == "prev" else iter(matches)
         target = next(
             (
@@ -280,10 +315,13 @@ class Handler(BaseHTTPRequestHandler):
         nle = build_nle(events, raw_lines, center=center, window=window)
         meta.update(summarize(events))
         STORE.update_meta(rec["id"], meta)
-        visible = filter_events(events, show_noise=show_noise, show_all=show_all)
+        window_only = qs.get("window_only") == ["1"]
+        visible = [] if window_only else filter_events(
+            events, show_noise=show_noise, show_all=show_all
+        )
         truncated = False
         total = len(events)
-        if total > MAX_EVENTS_PAYLOAD and not show_all:
+        if total > MAX_EVENTS_PAYLOAD and not show_all and not window_only:
             visible = filter_events(events, show_noise=False, show_all=False)
             truncated = True
         if len(visible) > MAX_EVENTS_PAYLOAD:
@@ -309,6 +347,8 @@ class Handler(BaseHTTPRequestHandler):
             },
             "search": {"total": len(matches), "line": target},
             "truncated": truncated,
+            "window_only": window_only,
+            "blocks": nle["blocks"],
             "filtered_default": not show_all,
             "spec": SPEC.counts(),
             "file_quality": meta["file_quality"],

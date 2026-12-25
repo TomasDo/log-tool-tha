@@ -1,6 +1,7 @@
 """Regression tests use generated messages only; no hospital records."""
 
 import hashlib
+from io import StringIO
 import importlib
 import json
 import os
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -433,13 +435,76 @@ class ApiTests(unittest.TestCase):
         )
         result = json.load(urlopen(req))
         rec = result["imported"][0]
-        payload = json.load(
-            urlopen(self.url + f"/api/logs/{rec['id']}/timeline?q=torque&after=1")
-        )
+        with patch("sys.stderr", new_callable=StringIO) as access:
+            payload = json.load(
+                urlopen(self.url + f"/api/logs/{rec['id']}/timeline?q=torque&after=1")
+            )
+            self.assertIn("/timeline", access.getvalue())
+            self.assertNotIn("torque", access.getvalue())
         self.assertEqual(payload["search"]["line"], 3)
         self.assertEqual(payload["date"], "1970-01-01")
         self.assertEqual(payload["counts"]["anomaly"], 1)
         self.assertEqual(payload["lines"][-1]["event_id"], "ndi_fault")
+
+    def test_structured_search_exact_numbers_and_truncated_details(self):
+        source = Path(self.tmp.name) / "trace.txt"
+        messages = [
+            START, load(), "command fusion started: run=10, step=1, load=1",
+            "command fusion started: run=1, step=1, load=1",
+            "fusion transition: run=1, from=Idle, to=Starting, feedback_seq=2",
+            "robot command sent: index=10, udp_bytes=2, requested_bytes=2, payload=[index=1]",
+            "robot command sent: index=1, udp_bytes=2, requested_bytes=2, payload=[stop]",
+            "robot command receipt: index=1, source=Sirius; receipt does not confirm motion completion",
+            "hip register calculate error 1.25"
+        ]
+        source.write_text("\n".join(line(m).replace("10:00:00", "10:00:00.013") for m in messages))
+        req = Request(self.url + "/api/logs/import-path",
+                      data=json.dumps({"path": str(source)}).encode(),
+                      headers={"Content-Type": "application/json"})
+        rec = json.load(urlopen(req))["imported"][0]
+        url = self.url + f"/api/logs/{rec['id']}/timeline?"
+
+        def query(params):
+            return json.load(urlopen(url + params))
+
+        with patch.object(self.main, "MAX_EVENTS_PAYLOAD", 2):
+            self.assertEqual(query("mode=run&q=1")["search"], {"total": 2, "line": 4})
+            self.assertEqual(query("mode=phase&q=starting")["search"], {"total": 1, "line": 5})
+            self.assertEqual(query("mode=event&q=command_receipt")["search"]["line"], 8)
+            data = query("mode=index&q=1&after=1&direction=prev")
+            self.assertEqual(data["search"], {"total": 2, "line": 8})
+            self.assertTrue(data["truncated"])
+            self.assertEqual(len(data["events"]), 2)
+            self.assertEqual(data["lines"][-2]["trace"]["previous_index"], 7)
+            tail = data["lines"][-1]
+            self.assertEqual((tail["line"], tail["threshold"], tail["value_mm"]), (9, 1, 1.25))
+            self.assertEqual(tail["t"], "10:00:00.013")
+
+    def test_window_only_includes_stack_and_recomputes_obsolete_index(self):
+        raw = "\n".join([
+            line(START).replace("10:00:00", "10:00:00.001"),
+            line("", "E"), "=== CRASH DETECTED ===", "Caught signal 11",
+            "#0 frame", "#1 frame", "END OF BACKTRACE",
+        ])
+        # Simulate an index produced by a server that did not parse milliseconds.
+        rec = self.main.STORE.add("obsolete.txt", raw.encode(), {"total": 1, "parsed": 0})
+        url = self.url + f"/api/logs/{rec['id']}"
+        detail = json.load(urlopen(url))
+        self.assertEqual((detail["parsed_count"], detail["line_count"]), (2, 7))
+        self.assertEqual(detail["start_time"], "10:00:00.001")
+        self.assertEqual(detail["counts"]["anomaly"], 1)
+        with patch("nle.ALL_LINES_LIMIT", 3):
+            data = json.load(urlopen(url + "/timeline?window_only=1&window=3&center=6"))
+        self.assertTrue(data["window_only"])
+        self.assertEqual(data["events"], [])
+        self.assertEqual(data["lines_start"], 5)
+        self.assertEqual(data["lines"][0]["line"], 2)
+        self.assertEqual(data["lines"][0]["event_id"], "crash")
+        self.assertEqual(data["blocks"]["2"], raw.split("\n", 1)[1])
+        self.assertEqual(self.main.STORE.get(rec["id"])["parsed_count"], 2)
+        default = json.load(urlopen(url + "/timeline"))
+        self.assertFalse(default["window_only"])
+        self.assertEqual(default["events"][-1]["raw"], data["blocks"]["2"])
 
     def test_hip_review_uses_hidden_rows_and_preserves_original_line_numbers(self):
         p = Path(self.tmp.name) / "hip-review.txt"

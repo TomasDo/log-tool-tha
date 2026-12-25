@@ -3,7 +3,7 @@
 Classification tables must have a 日志匹配 / match column. The business-order
 table (顺序 / 源码页面) and the 级别规则 table are skipped automatically.
 
-Section keywords: 步骤映射, 关键信息, 设置与切换, 异常, 噪声.
+Section keywords: 结构化消息, 步骤映射, 关键信息, 设置与切换, 异常, 噪声.
 """
 
 from __future__ import annotations
@@ -197,6 +197,8 @@ def _norm(value: str, aliases: dict[str, str], default: str) -> str:
 def _section_of(heading: str) -> str | None:
     h = heading.strip()
     hl = h.lower()
+    if "结构化消息" in h:
+        return "structured"
     if "设置与切换" in h or "设备控制操作" in h:
         return "operation"
     if any(k in h for k in ("软件页面与步骤", "业务顺序")):
@@ -266,7 +268,7 @@ def parse_table(table_lines: list[str]) -> list[dict] | None:
 def parse_spec_text(text: str) -> dict:
     lines = text.splitlines()
     section = None
-    buckets = {"mapping": [], "key": [], "operation": [], "anomaly": [], "noise": []}
+    buckets = {"structured": [], "mapping": [], "key": [], "operation": [], "anomaly": [], "noise": []}
     i = 0
     n = len(lines)
     while i < n:
@@ -316,6 +318,7 @@ class Spec:
     def __init__(self, path: Path | None = None):
         self.path = Path(path) if path else DEFAULT_SPEC
         self.mtime: float | None = None
+        self.structured: list[dict] = []
         self.mapping: list[dict] = []
         self.key: list[dict] = []
         self.operation: list[dict] = []
@@ -330,7 +333,7 @@ class Spec:
     def reload(self, force: bool = False) -> bool:
         if not self.path.exists():
             self.error = f"spec not found: {self.path}"
-            self.mapping = self.key = self.operation = self.anomaly = self.noise = []
+            self.structured = self.mapping = self.key = self.operation = self.anomaly = self.noise = []
             return False
         mtime = self.path.stat().st_mtime
         if not force and self.mtime is not None and mtime == self.mtime:
@@ -362,6 +365,7 @@ class Spec:
                         )
             self.requirements = requirements
             self.limits = limits
+            self.structured = buckets["structured"]
             self.mapping = buckets["mapping"]
             self.key = buckets["key"]
             self.operation = buckets["operation"]
@@ -380,6 +384,7 @@ class Spec:
 
     def counts(self) -> dict:
         return {
+            "structured": len(self.structured),
             "mapping": len(self.mapping),
             "key": len(self.key),
             "operation": len(self.operation),
@@ -394,7 +399,7 @@ class Spec:
         """Apply match priority from the spec:
 
         1. log level E/C (including empty ---E---) -> anomaly
-        2. anomaly table
+        2. structured message header before matching any payload, then anomaly table
         3. settings/switch/control operations (retain specific business mappings)
         4. noise table, then step mapping + key-info tables
         5. unmatched parsed lines hidden by default
@@ -410,6 +415,15 @@ class Spec:
                     if rule_matches(rule, text, level):
                         return rule
             return None
+
+        # Command payloads, rejection samples and file names can themselves
+        # contain arbitrary legacy log tokens. Only match their own header.
+        hit = next((r for r in self.structured if rule_matches(r, msg, level)), None)
+        if hit:
+            out = apply_threshold(_from_rule(hit, "structured"), hit, msg)
+            if level in ("E", "C"):
+                out.update(mark="anomaly", timeline="show")
+            return out
 
         operation = first_hit(self.operation)
         hit = None

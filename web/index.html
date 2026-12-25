@@ -49,7 +49,14 @@
           <label><input type="checkbox" id="tog-all" /> 显示全部</label>
           <button id="prev-anomaly" type="button">上一异常</button>
           <button id="next-anomaly" type="button">下一异常</button>
-          <input id="search-log" type="search" placeholder="搜索原文（包含隐藏行）" aria-label="搜索日志原文" />
+          <select id="search-mode" aria-label="搜索方式">
+            <option value="raw">原文</option>
+            <option value="event">事件</option>
+            <option value="run">融合 run</option>
+            <option value="phase">融合阶段</option>
+            <option value="index">指令 index</option>
+          </select>
+          <input id="search-log" type="search" placeholder="搜索原文（包含隐藏行）" aria-label="搜索日志" />
           <button id="search-prev" type="button">上一处</button>
           <button id="search-next" type="button">下一处</button>
           <span id="search-result"></span>
